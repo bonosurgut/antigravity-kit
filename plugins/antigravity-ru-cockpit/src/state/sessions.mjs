@@ -151,6 +151,14 @@ function normalizeFilePath(filePath) {
   return resolved;
 }
 
+function sameFilePath(a, b) {
+  const na = normalizeFilePath(a);
+  const nb = normalizeFilePath(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  return process.platform === 'darwin' && na.toLowerCase() === nb.toLowerCase();
+}
+
 export function registerPendingHandoff(
   dataDir,
   {
@@ -160,16 +168,22 @@ export function registerPendingHandoff(
     chainTag = '',
     seq = 1,
     sourceConversationId = '',
+    nowMs = Date.now(),
   } = {},
 ) {
   return withFileLock(getPendingHandoffsLockPath(dataDir), () => {
     const store = loadPendingHandoffs(dataDir);
     const normPath = normalizeFilePath(handoffPath);
 
-    // Идемпотентность: если этот же файл уже зарегистрирован и ещё не использован — возвращаем его
-    const existing = store.items.find(
-      (it) => !it.consumed && normalizeFilePath(it.handoffPath) === normPath,
-    );
+    // Идемпотентность: если этот же файл уже зарегистрирован (включая недавно использованные
+    // consumed: true, когда PostInvocation успел запустить сессию до вызова MCP), возвращаем
+    // существующую запись и не создаём дубль в очереди.
+    const existing = store.items.find((it) => {
+      if (!it || !sameFilePath(it.handoffPath, normPath)) return false;
+      if (!it.consumed) return true;
+      const ageMs = nowMs - Number(it.createdAtEpochMs || 0);
+      return ageMs >= -60_000 && ageMs <= PENDING_HANDOFF_MAX_AGE_MS;
+    });
     if (existing) {
       return existing;
     }
@@ -182,7 +196,7 @@ export function registerPendingHandoff(
       chainTag: String(chainTag || '').trim(),
       seq: Math.max(1, Number(seq) || 1),
       sourceConversationId: String(sourceConversationId || '').trim(),
-      createdAtEpochMs: Date.now(),
+      createdAtEpochMs: nowMs,
       launchingByUiAtMs: 0,
       launchedConversationId: '',
       consumed: false,
@@ -207,22 +221,43 @@ export function claimPendingHandoffForLaunch(
     if (id) {
       target = store.items.find((it) => it.id === id) || null;
     } else if (normPath) {
-      target = store.items.find((it) => normalizeFilePath(it.handoffPath) === normPath) || null;
+      target = store.items.find((it) => sameFilePath(it.handoffPath, normPath)) || null;
     }
 
     if (!target) {
       return { claimed: false, reason: 'not_found', item: null };
     }
-    if (target.consumed || target.launchedConversationId) {
-      return { claimed: false, reason: 'already_consumed', item: target };
+
+    const effectivePath = normPath || (target.handoffPath ? normalizeFilePath(target.handoffPath) : '');
+    const siblings = effectivePath
+      ? store.items.filter((it) => it && sameFilePath(it.handoffPath, effectivePath))
+      : [target];
+
+    const consumedSibling = siblings.find((it) => {
+      if (!it.consumed && !it.launchedConversationId) return false;
+      if (it.id === target.id) return true;
+      const ageMs = nowMs - Number(it.createdAtEpochMs || 0);
+      return ageMs >= -60_000 && ageMs <= PENDING_HANDOFF_MAX_AGE_MS;
+    });
+    if (consumedSibling) {
+      if (!target.consumed) {
+        target.consumed = true;
+        if (!target.launchedConversationId && consumedSibling.launchedConversationId) {
+          target.launchedConversationId = consumedSibling.launchedConversationId;
+        }
+        writeJsonAtomic(getPendingHandoffsPath(dataDir), store);
+      }
+      return { claimed: false, reason: 'already_consumed', item: consumedSibling };
     }
 
-    const launchingAt = Number(target.launchingByUiAtMs || 0);
-    if (launchingAt > 0) {
+    const launchingSibling = siblings.find((it) => {
+      const launchingAt = Number(it.launchingByUiAtMs || 0);
+      if (launchingAt <= 0) return false;
       const age = nowMs - launchingAt;
-      if (age >= -5000 && age < lockTtlMs) {
-        return { claimed: false, reason: 'already_launching', item: target };
-      }
+      return age >= -5000 && age < lockTtlMs;
+    });
+    if (launchingSibling) {
+      return { claimed: false, reason: 'already_launching', item: launchingSibling };
     }
 
     target.launchingByUiAtMs = nowMs;

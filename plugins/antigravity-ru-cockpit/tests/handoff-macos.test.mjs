@@ -24,7 +24,9 @@ import {
 import {
   claimPendingHandoffForLaunch,
   getActivePendingHandoff,
+  getPendingHandoffsPath,
   getSessionState,
+  loadPendingHandoffs,
   markPendingHandoffLaunchingByUi,
   releasePendingHandoffLaunch,
   updateSessionState,
@@ -468,6 +470,105 @@ describe('Session Cockpit macOS Auto-Handoff', () => {
       assert.equal(claimAfterDone.claimed, false);
       assert.equal(claimAfterDone.reason, 'already_consumed');
       assert.equal(claimAfterDone.item?.launchedConversationId, 'conv-created-99');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('prevents duplicate session launch when PostInvocation auto-registers before MCP cockpit_register_handoff', () => {
+    const tmp = makeTempDir('cockpit-dup-post-mcp-');
+    try {
+      const dataDir = path.join(tmp, 'data');
+      const brainDir = path.join(tmp, 'brain');
+      const projDir = path.join(tmp, 'Video');
+      const convId = 'conv-src-handoff';
+      const handoffFile = path.join(projDir, 'HANDOFF_standalone-dup_demo_2026-12-14.md');
+      const logDir = path.join(brainDir, convId, '.system_generated', 'logs');
+      fs.mkdirSync(projDir, { recursive: true });
+      fs.mkdirSync(logDir, { recursive: true });
+
+      const t0 = Date.now();
+      updateSessionState(dataDir, convId, { handoffInterruptAtMs: t0, workspacePath: projDir });
+      fs.writeFileSync(handoffFile, makeSampleHandoffContent('Full H1 Title From File'), 'utf8');
+
+      const transcriptPath = path.join(logDir, 'transcript.jsonl');
+      fs.writeFileSync(
+        transcriptPath,
+        [
+          JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', user_input: 'STOP CURRENT WORK', created_at: new Date(t0).toISOString() }),
+          JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'write_file', args: { Path: handoffFile } }], created_at: new Date(t0 + 2000).toISOString() }),
+          JSON.stringify({ type: 'GENERIC', content: `Created file ${handoffFile}`, created_at: new Date(t0 + 3000).toISOString() }),
+        ].join('\n') + '\n',
+        'utf8',
+      );
+
+      // 1. PostInvocation срабатывает сразу после write_file и регистрирует эстафету
+      handlePostInvocation(
+        { conversationId: convId, transcriptPath, workspacePaths: [projDir], lastUserInput: 'STOP CURRENT WORK' },
+        { dataDir, brainDir, nowMs: t0 + 4000 },
+      );
+
+      // 2. Панель Cockpit подхватывает запись и запускает первую новую сессию (consumed = true)
+      const firstPending = getActivePendingHandoff(dataDir, projDir, undefined, t0 + 5000);
+      assert.ok(firstPending, 'First pending handoff must exist after PostInvocation');
+      const firstClaim = claimPendingHandoffForLaunch(dataDir, {
+        handoffId: firstPending.id,
+        handoffPath: firstPending.handoffPath,
+        nowMs: t0 + 5000,
+      });
+      assert.equal(firstClaim.claimed, true);
+      markPendingHandoffLaunchingByUi(dataDir, firstPending.id, 'conv-new-first');
+
+      // 3. Спустя 45 секунд агент на следующем ходе вызывает MCP cockpit_register_handoff для того же файла
+      const mcpResp = handleJsonRpcMessage(
+        {
+          jsonrpc: '2.0',
+          id: 42,
+          method: 'tools/call',
+          params: {
+            name: 'cockpit_register_handoff',
+            arguments: {
+              handoffPath: handoffFile,
+              projectRoot: projDir,
+              title: 'Short MCP Title',
+              sourceConversationId: convId,
+            },
+          },
+        },
+        { dataDir },
+      );
+      const mcpPayload = JSON.parse(mcpResp.result.content[0].text);
+      assert.equal(mcpPayload.ok, true);
+      assert.equal(mcpPayload.alreadyRegistered, true);
+      assert.equal(mcpPayload.handoffId, firstPending.id);
+      assert.equal(mcpPayload.launchedConversationId, 'conv-new-first');
+
+      // Очередь НЕ должна получить вторую запись и НЕ должна запускать вторую сессию
+      assert.equal(getActivePendingHandoff(dataDir, projDir, undefined, t0 + 50_000), null);
+      const store = loadPendingHandoffs(dataDir);
+      assert.equal(store.items.length, 1);
+
+      // 4. Защита второго эшелона: даже если в pending_handoffs.json вручную оказался дубль по тому же пути,
+      // claimPendingHandoffForLaunch обязан отказать с already_consumed
+      const rogueId = 'rogue-dup-id';
+      store.items.unshift({
+        ...store.items[0],
+        id: rogueId,
+        consumed: false,
+        launchingByUiAtMs: 0,
+        launchedConversationId: '',
+        createdAtEpochMs: t0 + 51_000,
+      });
+      fs.writeFileSync(getPendingHandoffsPath(dataDir), JSON.stringify(store, null, 2), 'utf8');
+
+      const rogueClaim = claimPendingHandoffForLaunch(dataDir, {
+        handoffId: rogueId,
+        handoffPath: handoffFile,
+        nowMs: t0 + 120_000,
+      });
+      assert.equal(rogueClaim.claimed, false);
+      assert.equal(rogueClaim.reason, 'already_consumed');
+      assert.equal(rogueClaim.item?.launchedConversationId, 'conv-new-first');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

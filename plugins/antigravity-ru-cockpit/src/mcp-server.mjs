@@ -121,6 +121,7 @@ export function handleJsonRpcMessage(msg, { dataDir, env = process.env } = {}) {
       };
     }
 
+    const alreadyLaunched = Boolean(res.item.consumed || res.item.launchedConversationId);
     return {
       jsonrpc: '2.0',
       id,
@@ -130,14 +131,17 @@ export function handleJsonRpcMessage(msg, { dataDir, env = process.env } = {}) {
             type: 'text',
             text: JSON.stringify({
               ok: true,
+              alreadyRegistered: alreadyLaunched,
               handoffId: res.item.id,
               handoffPath: res.item.handoffPath,
               projectRoot: res.item.projectRoot,
               title: res.item.title,
               chainTag: res.item.chainTag,
               seq: res.item.seq,
-              message:
-                'Handoff registered. Session Cockpit will automatically launch a fresh session in this project workspace. Stop working in the current session.',
+              launchedConversationId: res.item.launchedConversationId || '',
+              message: alreadyLaunched
+                ? 'Handoff was already registered and a fresh session has already been launched. Stop working in the current session.'
+                : 'Handoff registered. Session Cockpit will automatically launch a fresh session in this project workspace. Stop working in the current session.',
             }),
           },
         ],
