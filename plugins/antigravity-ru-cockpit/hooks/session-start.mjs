@@ -1,11 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import {
   buildHandoffRestorePrompt,
   consumePendingHandoffForSession,
 } from '../src/handoffs/relay.mjs';
-import { ensureDirSync, resolveDataDir } from '../src/state/atomic-json.mjs';
+import { ensureDirSync, isMainScript, resolveDataDir } from '../src/state/atomic-json.mjs';
 
 function logHookError(dataDir, hookName, err) {
   try {
@@ -70,8 +69,7 @@ export function handleSessionStart(payload = {}, options = {}) {
   return injectSteps.length > 0 ? { injectSteps } : {};
 }
 
-const isMainModule =
-  process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+const isMainModule = isMainScript(import.meta.url);
 
 if (isMainModule) {
   const dataDir = resolveDataDir(process.argv, process.env);

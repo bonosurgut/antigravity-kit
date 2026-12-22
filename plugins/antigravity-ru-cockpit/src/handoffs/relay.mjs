@@ -38,13 +38,14 @@ export function inferProjectRootFromHandoffPath(handoffPath) {
   if (!handoffPath || typeof handoffPath !== 'string') return '';
   const resolved = path.resolve(handoffPath);
   const norm = resolved.replace(/\\/g, '/');
-  if (norm.includes('/_global-handoffs/')) return '';
+  const normLower = norm.toLowerCase();
+  if (normLower.includes('/_global-handoffs/')) return '';
 
   for (const rel of PROJECT_HANDOFF_REL_DIRS) {
     const marker = `/${rel}/`;
-    const idx = norm.lastIndexOf(marker);
+    const idx = normLower.lastIndexOf(marker.toLowerCase());
     if (idx > 0) {
-      return norm.slice(0, idx);
+      return path.normalize(norm.slice(0, idx));
     }
   }
   return '';
@@ -403,8 +404,22 @@ export function detectWrittenHandoffInTranscript(transcriptPath, sinceMs = 0) {
         continue;
       }
       const stepStr = JSON.stringify(parsed);
-      const matches = stepStr.match(/\/[^\s"'\\]+(?:HANDOFF_[^\s"'\\]*\.md|\/handoffs\/[^\s"'\\]+\.md)/g);
-      if (!matches) continue;
+      const posixMatches =
+        stepStr.match(/\/[^\s"'\\]+(?:HANDOFF_[^\s"'\\]*\.md|\/handoffs\/[^\s"'\\]+\.md)/g) || [];
+      const posixQuotedMatches = Array.from(
+        stepStr.matchAll(/"(\/[^"'\r\n\\]+?(?:HANDOFF_[^/"'\r\n\\]*\.md|\/handoffs\/[^/"'\r\n\\]+\.md))"/g),
+        (m) => m[1],
+      );
+      const winMatches =
+        stepStr.match(
+          /[A-Za-z]:(?:\\\\|\/)[^"'`\r\n<>|*;:]*(?:HANDOFF_[^\\/"'`\r\n<>|*;:]+\.md|(?:\\\\|\/)handoffs(?:\\\\|\/)[^\\/"'`\r\n<>|*;:]+\.md)/gi,
+        ) || [];
+      const matches = [
+        ...posixMatches,
+        ...posixQuotedMatches,
+        ...winMatches.map((m) => m.replace(/\\\\/g, '\\')),
+      ];
+      if (matches.length === 0) continue;
       for (let j = matches.length - 1; j >= 0; j -= 1) {
         const candidate = matches[j];
         if (path.basename(candidate).toUpperCase() === 'INDEX.MD') continue;

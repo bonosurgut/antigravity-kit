@@ -104,8 +104,8 @@ export function snoozeSessionHandoff(
 }
 
 /**
- * Нормализация пути под macOS (POSIX): резолвим реальный путь (с учётом симлинков вроде /var -> /private/var)
- * и убираем хвостовой слэш, сохраняя регистр символов.
+ * Кроссплатформенная нормализация пути корня проекта (Windows / macOS / Linux):
+ * резолвим реальный путь и убираем хвостовой слэш (сохраняя корень диска вида C:\).
  */
 export function normalizeProjectRoot(projectRoot) {
   if (!projectRoot || typeof projectRoot !== 'string') return '';
@@ -115,20 +115,38 @@ export function normalizeProjectRoot(projectRoot) {
   try {
     if (fs.existsSync(resolved)) {
       resolved = fs.realpathSync(resolved);
+    } else {
+      // Если целевой подкаталог ещё не создан, резолвим ближайшего существующего родителя
+      // (актуально на macOS для симлинков вроде /var -> /private/var)
+      const tail = [];
+      let cur = resolved;
+      while (true) {
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        tail.unshift(path.basename(cur));
+        cur = parent;
+        if (fs.existsSync(cur)) {
+          resolved = path.join(fs.realpathSync(cur), ...tail);
+          break;
+        }
+      }
     }
   } catch {
     // оставляем path.resolve
   }
-  return resolved.replace(/\/+$/, '');
+  if (/^[A-Za-z]:\\$/.test(resolved) || resolved === '/') {
+    return resolved;
+  }
+  return resolved.replace(/[\\/]+$/, '');
 }
 
-export function sameProjectRoot(a, b) {
+export function sameProjectRoot(a, b, { platform = process.platform } = {}) {
   const na = normalizeProjectRoot(a);
   const nb = normalizeProjectRoot(b);
   if (!na || !nb) return false;
   if (na === nb) return true;
-  // На стандартной APFS macOS файловая система регистронезависима
-  return process.platform === 'darwin' && na.toLowerCase() === nb.toLowerCase();
+  // На Windows (NTFS) и macOS (APFS) файловая система по умолчанию регистронезависима
+  return (platform === 'darwin' || platform === 'win32') && na.toLowerCase() === nb.toLowerCase();
 }
 
 export function loadPendingHandoffs(dataDir) {
@@ -151,12 +169,12 @@ function normalizeFilePath(filePath) {
   return resolved;
 }
 
-function sameFilePath(a, b) {
+function sameFilePath(a, b, { platform = process.platform } = {}) {
   const na = normalizeFilePath(a);
   const nb = normalizeFilePath(b);
   if (!na || !nb) return false;
   if (na === nb) return true;
-  return process.platform === 'darwin' && na.toLowerCase() === nb.toLowerCase();
+  return (platform === 'darwin' || platform === 'win32') && na.toLowerCase() === nb.toLowerCase();
 }
 
 export function registerPendingHandoff(

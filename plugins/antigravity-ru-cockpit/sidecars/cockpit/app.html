@@ -1319,7 +1319,7 @@
           }
 
           var newConvId = res.conversationId || '';
-          var fileName = String(pending.handoffPath).split('/').pop() || 'handoff.md';
+          var fileName = String(pending.handoffPath).split(/[\\/]/).pop() || 'handoff.md';
           state.readyNewSession = {
             conversationId: newConvId,
             fileName: fileName,
@@ -1359,7 +1359,7 @@
 
           var promptText =
             'STOP CURRENT WORK. Immediately stop the current task (do not finish remaining steps here — move them into "Where We\'re Going"), ' +
-            'run the `handoff` skill in Button / Auto-Relay Mode (3 tool turns: gather -> write_file -> index.py + cockpit_register_handoff), ' +
+            'run the `handoff` skill in Button / Auto-Relay Mode (3 tool turns: gather -> write_file -> index.mjs + cockpit_register_handoff), ' +
             'and stop completely in this session.';
 
           await window.sidecar.agent.sendMessage(promptText, convId);

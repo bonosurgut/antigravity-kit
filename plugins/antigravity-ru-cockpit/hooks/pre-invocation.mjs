@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { ensureDirSync, resolveDataDir } from '../src/state/atomic-json.mjs';
+import { ensureDirSync, isMainScript, resolveDataDir } from '../src/state/atomic-json.mjs';
 import { getSessionState, updateSessionState } from '../src/state/sessions.mjs';
 import { loadSettings } from '../src/state/settings.mjs';
 
@@ -83,8 +82,7 @@ export function handlePreInvocation(payload = {}, options = {}) {
   return {};
 }
 
-const isMainModule =
-  process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+const isMainModule = isMainScript(import.meta.url);
 
 if (isMainModule) {
   const dataDir = resolveDataDir(process.argv, process.env);

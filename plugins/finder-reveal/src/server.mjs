@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -35,17 +35,106 @@ function loadCardHtml(htmlPath) {
   if (fs.existsSync(htmlPath)) {
     return fs.readFileSync(htmlPath, 'utf8');
   }
-  return '<!doctype html><html><body style="font-family:system-ui;padding:12px;">Card UI not built. Run npm run build:ui.</body></html>';
+  return '<!doctype html><html><body style="font-family:system-ui;padding:12px;">Card UI not built. Run npm run build.</body></html>';
 }
 
-async function defaultRunOpen(args) {
-  await execFileAsync('/usr/bin/open', args, { timeout: 10_000 });
+export function toWindowsPath(targetPath) {
+  return path.win32.normalize(String(targetPath || '').replace(/\//g, '\\'));
+}
+
+/**
+ * Запускает explorer.exe на Windows.
+ * Особенность Windows: explorer.exe часто возвращает код выхода 1 даже при успешном открытии окна —
+ * такой код не считается ошибкой, если процесс не был убит сигналом и сам бинарник успешно запустился.
+ */
+export async function runExplorerCommand(
+  args,
+  { execFileFn = execFileAsync, windowsVerbatimArguments = false } = {},
+) {
+  const execOpts = windowsVerbatimArguments
+    ? { timeout: 10_000, windowsVerbatimArguments: true }
+    : { timeout: 10_000 };
+  try {
+    await execFileFn('explorer.exe', args, execOpts);
+  } catch (err) {
+    if (err && err.code === 1 && !err.killed && !err.signal) {
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function defaultRunReveal(
+  targetPath,
+  { platform = process.platform, execFileFn = execFileAsync } = {},
+) {
+  if (platform === 'win32') {
+    const winPath = toWindowsPath(targetPath);
+    if (/\s/.test(winPath) && !winPath.includes('"')) {
+      await runExplorerCommand([`/select,"${winPath}"`], {
+        execFileFn,
+        windowsVerbatimArguments: true,
+      });
+    } else {
+      await runExplorerCommand([`/select,${winPath}`], { execFileFn });
+    }
+    return;
+  }
+  if (platform === 'darwin') {
+    await execFileFn('/usr/bin/open', ['-R', targetPath], { timeout: 10_000 });
+    return;
+  }
+  await execFileFn('xdg-open', [path.dirname(targetPath)], { timeout: 10_000 });
+}
+
+export async function defaultRunOpenFile(
+  targetPath,
+  { platform = process.platform, execFileFn = execFileAsync } = {},
+) {
+  if (platform === 'win32') {
+    const winPath = toWindowsPath(targetPath);
+    await runExplorerCommand([winPath], { execFileFn });
+    return;
+  }
+  if (platform === 'darwin') {
+    await execFileFn('/usr/bin/open', [targetPath], { timeout: 10_000 });
+    return;
+  }
+  await execFileFn('xdg-open', [targetPath], { timeout: 10_000 });
 }
 
 export function createFinderRevealServer(options = {}) {
   const cardHtmlPath = resolveCardHtmlPath(options);
-  const runOpen = options.runOpen || defaultRunOpen;
-  const pathOptions = options.homeDir ? { homeDir: options.homeDir } : {};
+  const platform = options.platform || process.platform;
+  const execFileFn = options.execFileFn || execFileAsync;
+  const runReveal =
+    options.runReveal ||
+    (options.runOpen
+      ? (targetPath) => options.runOpen(['-R', targetPath])
+      : (targetPath) => defaultRunReveal(targetPath, { platform, execFileFn }));
+  const runOpenFile =
+    options.runOpenFile ||
+    (options.runOpen
+      ? (targetPath) => options.runOpen([targetPath])
+      : (targetPath) => defaultRunOpenFile(targetPath, { platform, execFileFn }));
+  const pathOptions = {
+    ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+    platform,
+  };
+
+  const isWin = platform === 'win32';
+  const isMac = platform === 'darwin';
+  const revealBtnLabel = isWin
+    ? 'Показать в Проводнике'
+    : isMac
+      ? 'Показать в Finder'
+      : 'Показать в папке';
+  const revealedStatusLabel = isWin
+    ? 'Открыто в Проводнике'
+    : isMac
+      ? 'Открыто в Finder'
+      : 'Папка открыта';
+  const fileManagerAccusative = isWin ? 'Проводник' : isMac ? 'Finder' : 'файловый менеджер';
 
   const server = new McpServer({
     name: 'finder-reveal',
@@ -53,11 +142,11 @@ export function createFinderRevealServer(options = {}) {
   });
 
   server.registerResource(
-    'Finder Reveal Card',
+    'File Reveal Card',
     APP_RESOURCE_URI,
     {
-      title: 'Finder Reveal Card',
-      description: 'Compact inline artifact card with Reveal in Finder button.',
+      title: 'File Reveal Card',
+      description: 'Compact inline artifact card with Reveal in macOS Finder / Windows Explorer button.',
       mimeType: RESOURCE_MIME_TYPE,
     },
     async () => ({
@@ -79,11 +168,11 @@ export function createFinderRevealServer(options = {}) {
   server.registerTool(
     'show_file_card',
     {
-      title: 'Показать карточку файла с кнопкой Finder',
+      title: 'Показать карточку файла (Finder / Проводник)',
       description:
-        'Render a compact inline card in chat for a generated artifact or file with one-click "Reveal in Finder", "Open", and "Copy path" buttons.',
+        'Render a compact inline card in chat for a generated artifact or file with one-click "Показать в Finder" (macOS) / "Показать в Проводнике" (Windows), "Открыть", and "Копировать путь" buttons.',
       inputSchema: {
-        path: z.string().describe('Absolute POSIX path to the file or folder inside the user home directory.'),
+        path: z.string().describe('Absolute path to the file or folder inside the user home directory.'),
         label: z.string().optional().describe('Optional short title shown instead of the raw filename.'),
       },
       _meta: INLINE_CARD_META,
@@ -101,6 +190,9 @@ export function createFinderRevealServer(options = {}) {
       const payload = {
         ...check,
         label: displayLabel,
+        platform,
+        revealLabel: revealBtnLabel,
+        revealedText: revealedStatusLabel,
       };
       return {
         content: [
@@ -117,10 +209,10 @@ export function createFinderRevealServer(options = {}) {
   server.registerTool(
     'reveal_in_finder',
     {
-      title: 'Показать в Finder',
-      description: 'Reveal a validated local file or folder in macOS Finder (open -R).',
+      title: revealBtnLabel,
+      description: 'Reveal a validated local file or folder in macOS Finder (open -R) or Windows Explorer (explorer.exe /select,<path>).',
       inputSchema: {
-        path: z.string().describe('Absolute path to reveal in Finder.'),
+        path: z.string().describe('Absolute path to reveal in Finder or Windows Explorer.'),
       },
       _meta: APP_ONLY_META,
     },
@@ -134,13 +226,13 @@ export function createFinderRevealServer(options = {}) {
         };
       }
       try {
-        await runOpen(['-R', check.path]);
+        await runReveal(check.path);
         return {
-          content: [{ type: 'text', text: `Revealed in Finder: ${check.path}` }],
+          content: [{ type: 'text', text: `${revealedStatusLabel}: ${check.path}` }],
           structuredContent: { ok: true, path: check.path },
         };
       } catch (err) {
-        const message = `Не удалось открыть Finder: ${err?.message || String(err)}`;
+        const message = `Не удалось открыть ${fileManagerAccusative}: ${err?.message || String(err)}`;
         return {
           isError: true,
           content: [{ type: 'text', text: message }],
@@ -154,7 +246,7 @@ export function createFinderRevealServer(options = {}) {
     'open_file',
     {
       title: 'Открыть файл',
-      description: 'Open a validated non-executable document/media file or folder with the default macOS app.',
+      description: 'Open a validated non-executable document/media file or folder with the default app in Windows / macOS.',
       inputSchema: {
         path: z.string().describe('Absolute path to open.'),
       },
@@ -170,7 +262,7 @@ export function createFinderRevealServer(options = {}) {
         };
       }
       if (!check.canOpen) {
-        const message = `Прямой запуск файла типа «${check.ext || 'без расширения'}» запрещён в целях безопасности — используйте «Показать в Finder».`;
+        const message = `Прямой запуск файла типа «${check.ext || 'без расширения'}» запрещён в целях безопасности — используйте «${revealBtnLabel}».`;
         return {
           isError: true,
           content: [{ type: 'text', text: message }],
@@ -178,7 +270,7 @@ export function createFinderRevealServer(options = {}) {
         };
       }
       try {
-        await runOpen([check.path]);
+        await runOpenFile(check.path);
         return {
           content: [{ type: 'text', text: `Opened: ${check.path}` }],
           structuredContent: { ok: true, path: check.path },
@@ -197,8 +289,27 @@ export function createFinderRevealServer(options = {}) {
   return server;
 }
 
-const isMainModule =
-  process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+function isMainScript(importMetaUrl, argv1 = process.argv[1], platform = process.platform) {
+  if (!argv1) return false;
+  let resolvedArgv = path.resolve(argv1);
+  let resolvedMeta = fileURLToPath(importMetaUrl);
+  const realFn = fs.realpathSync.native || fs.realpathSync;
+  try {
+    resolvedArgv = realFn(resolvedArgv);
+  } catch {
+    // ignore
+  }
+  try {
+    resolvedMeta = realFn(resolvedMeta);
+  } catch {
+    // ignore
+  }
+  return platform === 'win32'
+    ? resolvedArgv.toLowerCase() === resolvedMeta.toLowerCase()
+    : resolvedArgv === resolvedMeta;
+}
+
+const isMainModule = isMainScript(import.meta.url);
 
 if (isMainModule) {
   const server = createFinderRevealServer();

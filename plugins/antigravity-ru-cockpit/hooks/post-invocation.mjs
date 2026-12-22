@@ -1,11 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import {
   detectWrittenHandoffInTranscript,
   registerPendingHandoffChecked,
 } from '../src/handoffs/relay.mjs';
-import { ensureDirSync, resolveDataDir } from '../src/state/atomic-json.mjs';
+import { ensureDirSync, isMainScript, resolveDataDir } from '../src/state/atomic-json.mjs';
 import {
   getSessionState,
   isHandoffInterruptActive,
@@ -127,7 +126,7 @@ export function handlePostInvocation(payload = {}, options = {}) {
             {
               systemMessage: {
                 systemMessage:
-                  'EMERGENCY STOP FROM COCKPIT HANDOFF BUTTON: immediately stop the current task right now (do not make further code edits, do not run project tests, do not spawn subagents). Move all remaining steps into "Where We\'re Going", run the `handoff` skill in Button/Auto-Relay Mode (3 tool turns: gather -> write_file -> index.py + cockpit_register_handoff), and stop completely in this session.',
+                  'EMERGENCY STOP FROM COCKPIT HANDOFF BUTTON: immediately stop the current task right now (do not make further code edits, do not run project tests, do not spawn subagents). Move all remaining steps into "Where We\'re Going", run the `handoff` skill in Button/Auto-Relay Mode (3 tool turns: gather -> write_file -> index.mjs + cockpit_register_handoff), and stop completely in this session.',
               },
             },
           ],
@@ -196,8 +195,7 @@ export function handlePostInvocation(payload = {}, options = {}) {
   return {};
 }
 
-const isMainModule =
-  process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+const isMainModule = isMainScript(import.meta.url);
 
 if (isMainModule) {
   const dataDir = resolveDataDir(process.argv, process.env);

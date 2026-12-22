@@ -1,6 +1,5 @@
 import readline from 'node:readline';
-import { pathToFileURL } from 'node:url';
-import { resolveDataDir } from './state/atomic-json.mjs';
+import { isMainScript, resolveDataDir } from './state/atomic-json.mjs';
 import { registerPendingHandoffChecked } from './handoffs/relay.mjs';
 
 const SERVER_INFO = {
@@ -18,7 +17,7 @@ const TOOLS = [
       properties: {
         handoffPath: {
           type: 'string',
-          description: 'Absolute POSIX path to the written handoff .md file.',
+          description: 'Absolute path to the written handoff .md file.',
         },
         projectRoot: {
           type: 'string',
@@ -159,8 +158,7 @@ export function handleJsonRpcMessage(msg, { dataDir, env = process.env } = {}) {
   };
 }
 
-const isMainModule =
-  process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+const isMainModule = isMainScript(import.meta.url);
 
 if (isMainModule) {
   const dataDir = resolveDataDir(process.argv, process.env);
