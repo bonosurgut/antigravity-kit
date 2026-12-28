@@ -46,14 +46,24 @@ function toEpochMs(value) {
   return 0;
 }
 
-function toRemainingPct(rawFraction, rawPct) {
-  if (rawPct !== undefined && rawPct !== null && Number.isFinite(Number(rawPct))) {
-    return Math.max(0, Math.min(100, Math.round(Number(rawPct))));
+function toFiniteNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const num = Number(value);
+    return Number.isFinite(num) ? num : null;
   }
-  if (rawFraction !== undefined && rawFraction !== null && Number.isFinite(Number(rawFraction))) {
-    const num = Number(rawFraction);
-    const pct = num <= 1 ? num * 100 : num;
-    return Math.max(0, Math.min(100, Math.round(pct)));
+  return null;
+}
+
+function toRemainingPct(rawFraction, rawPct) {
+  const pctNum = toFiniteNumber(rawPct);
+  if (pctNum !== null) {
+    return Math.max(0, Math.min(100, Math.round(pctNum)));
+  }
+  const fracNum = toFiniteNumber(rawFraction);
+  if (fracNum !== null) {
+    // remainingFraction — всегда доля от 0 до 1+ (Google иногда отдаёт 1.01 при бонусном буфере)
+    return Math.max(0, Math.min(100, Math.round(fracNum * 100)));
   }
   return null;
 }
