@@ -35,25 +35,11 @@ if (( REMOVE_HANDOFF == 1 )); then
   echo "Удалён скилл handoff."
 fi
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 if [[ -f "$GEMINI_MD" ]]; then
   cp "$GEMINI_MD" "${GEMINI_MD}.bak-antigravity-kit-uninstall"
-  node - "$GEMINI_MD" <<'NODE'
-import fs from 'node:fs';
-
-const [geminiPath] = process.argv.slice(2);
-const START = '<!-- antigravity-macos-kit:finder-reveal:start -->';
-const END = '<!-- antigravity-macos-kit:finder-reveal:end -->';
-const text = fs.readFileSync(geminiPath, 'utf8');
-const sIdx = text.indexOf(START);
-const eIdx = text.indexOf(END);
-if (sIdx !== -1 && eIdx !== -1 && eIdx > sIdx) {
-  let before = text.slice(0, sIdx).replace(/\n---\s*$/, '').replace(/\s*$/, '');
-  const after = text.slice(eIdx + END.length).replace(/^\s*/, '');
-  const next = [before, after].filter(Boolean).join('\n\n') + (before || after ? '\n' : '');
-  fs.writeFileSync(geminiPath, next, 'utf8');
-  console.log(`Удалён блок правила из ${geminiPath}`);
-}
-NODE
+  node "${SCRIPT_DIR}/scripts/sync-gemini-rule.mjs" uninstall "$GEMINI_MD"
 fi
 
 echo "Удаление завершено. Перезапустите Antigravity."

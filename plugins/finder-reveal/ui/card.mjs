@@ -91,6 +91,27 @@ async function callAction(toolName, okMessage) {
   }
 }
 
+function getRevealLabels(data) {
+  if (data?.revealLabel && data?.revealedText) {
+    return { button: data.revealLabel, status: data.revealedText };
+  }
+  const p = String(data?.platform || '');
+  const looksWin =
+    p === 'win32' ||
+    /^[A-Za-z]:[\\/]/.test(String(data?.path || '')) ||
+    (typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent || ''));
+  if (looksWin) {
+    return { button: 'Показать в Проводнике', status: 'Открыто в Проводнике' };
+  }
+  const looksMac =
+    p === 'darwin' ||
+    (typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent || ''));
+  if (looksMac) {
+    return { button: 'Показать в Finder', status: 'Открыто в Finder' };
+  }
+  return { button: 'Показать в папке', status: 'Папка открыта' };
+}
+
 function render() {
   const root = document.getElementById('root');
   if (!root) return;
@@ -153,12 +174,13 @@ function render() {
   const actions = document.createElement('div');
   actions.className = 'actions';
 
+  const revealLabels = getRevealLabels(d);
   const revealBtn = document.createElement('button');
   revealBtn.type = 'button';
   revealBtn.className = 'btn btn-primary';
   revealBtn.disabled = state.busy;
-  revealBtn.textContent = 'Показать в Finder';
-  revealBtn.addEventListener('click', () => callAction('reveal_in_finder', 'Открыто в Finder'));
+  revealBtn.textContent = revealLabels.button;
+  revealBtn.addEventListener('click', () => callAction('reveal_in_finder', revealLabels.status));
   actions.appendChild(revealBtn);
 
   if (d.canOpen) {
@@ -200,7 +222,7 @@ app.ontoolinput = ({ arguments: args }) => {
     state.data = {
       ok: true,
       path: String(args.path),
-      name: String(args.path).split('/').pop() || String(args.path),
+      name: String(args.path).split(/[\\/]/).pop() || String(args.path),
       label: args.label ? String(args.label) : undefined,
       dir: '',
       sizeText: '',

@@ -211,4 +211,45 @@ describe('Subagents Radar (models, active/done grouping, statuses)', () => {
     assert.equal(errStreakStatus.activityHint, '3 consecutive errors');
     assert.equal(errStreakStatus.highBurnRate, false);
   });
+
+  it('handles Windows workspace paths inside transcript logs cleanly', () => {
+    const tmp = makeTempDir('cockpit-sub-win-');
+    try {
+      const brainDir = path.join(tmp, 'brain');
+      const nowMs = Date.now();
+      const rootId = '55555555-5555-4555-8555-555555555555';
+      const winWorkspace = 'C:\\Users\\Demo\\Projects\\WinApp';
+
+      writeTranscript(brainDir, rootId, [
+        {
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          user_input: 'Check Windows workspace',
+          workspace_paths: [winWorkspace],
+          created_at: new Date(nowMs - 10_000).toISOString(),
+        },
+        {
+          type: 'PLANNER_RESPONSE',
+          model: 'gemini-4-neon-high',
+          usage: { input_tokens: 10_000, output_tokens: 200 },
+          created_at: new Date(nowMs - 5_000).toISOString(),
+        },
+      ]);
+
+      const reader = new TranscriptReader();
+      const entry = reader.readIncremental(brainDir, rootId);
+      assert.deepEqual(entry.workspacePaths, [winWorkspace]);
+
+      const radar = buildSubagentsRadar({
+        brainDir,
+        rootConversationId: rootId,
+        rootEntry: entry,
+        reader,
+        nowMs,
+      });
+      assert.equal(radar.summary.total, 0);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

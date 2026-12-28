@@ -29,70 +29,21 @@ Every tool turn of this skill re-reads the WHOLE conversation, and every line of
 
 ## Step 1: Gather — ONE `run_command` call (sandboxed)
 
-Run this inline snippet in `run_command`, setting `TAG=""` (or `TAG="your-chain-tag"` when continuing a chain; reference copy in [gather.sh](./scripts/gather.sh)):
+**On Windows (PowerShell / cross-platform — preferred, no `bash` required):** run `node` on [gather.mjs](./scripts/gather.mjs), optionally passing a `chain_tag` argument:
 
-```bash
-TAG=""
-ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-if [ -z "$ROOT" ]; then
-  ROOT="$(pwd)"
-  echo "ROOT: $ROOT"
-  echo "NOT_GIT: yes"
-else
-  echo "ROOT: $ROOT"
-  echo "BRANCH: $(git -C "$ROOT" branch --show-current)"
-  echo "LATEST_V_TAG: $(git -C "$ROOT" tag --sort=-creatordate 2>/dev/null | grep -E '^v[0-9]' | head -1)"
-  echo "--- recent commits"
-  git -C "$ROOT" log --oneline -15
-  echo "--- uncommitted (first 30)"
-  git -C "$ROOT" status -s | head -30
-  echo "--- diff stat"
-  git -C "$ROOT" diff --stat | tail -1
-fi
-DIR=""
-for d in docs/superpowers/handoffs plans/handoffs docs/handoffs .agents/handoffs .claude/handoffs; do
-  if [ -d "$ROOT/$d" ]; then DIR="$ROOT/$d"; break; fi
-done
-if [ -z "$DIR" ]; then
-  if [ -d "$ROOT/docs/superpowers" ]; then DIR="$ROOT/docs/superpowers/handoffs"; else DIR="$ROOT/plans/handoffs"; fi
-  echo "HANDOFF_DIR: $DIR (does not exist yet — create it)"
-else
-  echo "HANDOFF_DIR: $DIR"
-fi
-echo "FRESH_STANDALONE_TAG: standalone-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-if [ -d "$DIR" ]; then
-  echo "--- newest handoffs (max 5): file | chain | status"
-  ls -t "$DIR"/HANDOFF_*.md 2>/dev/null | head -5 | while read -r f; do
-    ch=$(grep -m1 '^\*\*Chain:\*\*' "$f" | sed 's/^\*\*Chain:\*\* *//')
-    st=$(grep -m1 '^\*\*Status:\*\*' "$f" | sed 's/^\*\*Status:\*\* *//')
-    echo "$(basename "$f") | $ch | $st"
-  done
-  if [ -f "$DIR/INDEX.md" ]; then echo "INDEX: $DIR/INDEX.md ($(grep -c '^- \[' "$DIR/INDEX.md") entries)"; else echo "INDEX: none"; fi
-fi
-if [ -n "$TAG" ] && [ -d "$DIR" ]; then
-  echo "--- chain candidates for '$TAG' (auto-handoffs excluded), by seq ascending"
-  C=$(for f in "$DIR"/HANDOFF_*.md; do
-    [ -f "$f" ] || continue
-    grep -q "Chain:.*$TAG" "$f" && ! grep -q '^\*\*Auto:\*\* true' "$f" || continue
-    s=$(grep -m1 '^\*\*Chain:\*\*' "$f" | grep -oE 'seq `?[0-9]+' | grep -oE '[0-9]+')
-    echo "${s:-0} $f"
-  done | sort -n | cut -d' ' -f2-)
-  if [ -z "$C" ]; then
-    echo "none"
-  else
-    echo "$C" | while read -r f; do echo "$(basename "$f") | $(grep -m1 '^\*\*Chain:\*\*' "$f" | sed 's/^\*\*Chain:\*\* *//')"; done
-    LAST=$(echo "$C" | tail -1)
-    echo "--- newest candidate's 'Where We're Going' (max 15 lines): $(basename "$LAST")"
-    awk '/^## Where We.re Going/{f=1;next} /^## /{f=0} f' "$LAST" | grep -v '^[[:space:]]*$' | head -15
-  fi
-fi
+```powershell
+node "$env:USERPROFILE\.gemini\config\skills\handoff\scripts\gather.mjs"
+# or when continuing a chain:
+node "$env:USERPROFILE\.gemini\config\skills\handoff\scripts\gather.mjs" "your-chain-tag"
 ```
+
+**On macOS / Linux:** you may run either `node "$HOME/.gemini/config/skills/handoff/scripts/gather.mjs" [chain_tag]` or `bash "$HOME/.gemini/config/skills/handoff/scripts/gather.sh" [chain_tag]` (reference copy in [gather.sh](./scripts/gather.sh)).
 
 Pass `TAG` when the session began with a `Read … (seq N, {tag}) and continue` prompt, or when you suspect a continuation.
 
 **`NOT_GIT: yes` handling:**
 - Manual `/handoff` → ask the user where the handoff should live before writing.
-- **Button / Auto-Relay Mode** → do not stop to ask; use `<ROOT>/docs/handoffs` if a project folder is open, or `/Users/$USER/.gemini/antigravity/scratch/_global-handoffs` if no project workspace is open.
+- **Button / Auto-Relay Mode** → do not stop to ask; use `<ROOT>\docs\handoffs` (or `<ROOT>/docs/handoffs`) if a project folder is open, or `%USERPROFILE%\.gemini\antigravity\scratch\_global-handoffs` (macOS/Linux: `~/.gemini/antigravity/scratch/_global-handoffs`) if no project workspace is open.
 
 **Chain tag and parent** (first that applies):
 1. Session began with a `(seq N, {tag})` prompt → that tag; parent = that file; seq = N+1. The parent is already in your context — do NOT re-read it.
@@ -120,7 +71,7 @@ Write what the conversation contains. Don't open files to enrich the handoff —
 
 - **Where:** `HANDOFF_DIR` from gather (`write_file` creates parent directories automatically). **Name:** `HANDOFF_{chain_tag}_{slug}_{YYYY-MM-DD}.md`, slug = 2–4 kebab words, collision → `_2`.
 - **Date & time** from `<ADDITIONAL_METADATA>` in context, never from `date`. Use `YYYY-MM-DD` for the filename and `INDEX.md`, and `YYYY-MM-DD HH:MM` for `**Date:**` and the snapshot warning inside the file. None in context → ask the user.
-- **All paths absolute** (`/Users/.../file.md`) — the next session may start in a different directory. **Mask secrets** as `***`.
+- **All paths absolute** (e.g. `C:\Users\...\file.md` on Windows or `/Users/.../file.md` on macOS) — the next session may start in a different directory. **Mask secrets** as `***`.
 - **Keep structural metadata keys (`**Date:**`, `**Status:**`, `**Chain:**`, `**Parent:**`, `**Prior chain:**`) and `## ...` section headings in English** so `gather` and Session Cockpit parse chains reliably; write the body prose in the user's preferred language (e.g. Russian if set in `GEMINI.md`).
 
 **The file is exactly these sections, in this order — ceiling 250 lines (see Cost Model for light vs heavy):**
@@ -162,33 +113,15 @@ Write what the conversation contains. Don't open files to enrich the handoff —
 
 ## Step 4: Index + Register — ONE parallel turn
 
-Run this inline Python call in `run_command` (substituting the 7 arguments; reference copy in [index.py](./scripts/index.py)):
+Run the Node.js indexer [index.mjs](./scripts/index.mjs) in `run_command` (cross-platform, works on Windows without requiring `python3` or `bash`; if you prefer Python on Windows, use `python` or `py` with [index.py](./scripts/index.py)):
 
-```bash
-python3 -c '
-import os, sys
-LIMIT = 200
-def clip(s, n):
-    s = " ".join(s.split())
-    return s if len(s) <= n else s[:max(n - 1, 0)].rstrip() + "…"
-path, tag, seq, date, status, topic, nxt = sys.argv[1:]
-if not os.path.isfile(path): sys.exit(f"ERROR: handoff file not found: {path}")
-name, index = os.path.basename(path), os.path.join(os.path.dirname(path), "INDEX.md")
-build = lambda t, x: f"- [{tag} seq {seq} — {t}]({name}) — {date}; {status}; next: {x}"
-room = max(LIMIT - len(build("", "")), 20)
-t_len = min(len(topic), max(room // 2, room - len(nxt)))
-line = build(clip(topic, t_len), clip(nxt, room - len(clip(topic, t_len))))
-new = not os.path.exists(index)
-with open(index, "a", encoding="utf-8") as f:
-    if new: f.write("# Handoff Index\n\n")
-    f.write(line + "\n")
-with open(path, encoding="utf-8") as f:
-    lines = sum(1 for _ in f)
-print(f"INDEX: {\"created \" if new else \"\"}{index}\nAPPENDED ({len(line)} chars): {line}\nHANDOFF_LINES: {lines}")
-' "{absolute handoff path}" "{chain_tag}" "{N}" "{YYYY-MM-DD}" "{STATUS}" "{topic}" "{next action}"
+```powershell
+node "$env:USERPROFILE\.gemini\config\skills\handoff\scripts\index.mjs" "{absolute handoff path}" "{chain_tag}" "{N}" "{YYYY-MM-DD}" "{STATUS}" "{topic}" "{next action}"
 ```
 
-**In Button / Auto-Relay Mode (or when the user asked to transition automatically):** in the **same parallel turn** alongside `index.py`, call the MCP tool `cockpit_register_handoff` with:
+(On macOS/Linux: `node "$HOME/.gemini/config/skills/handoff/scripts/index.mjs" ...` or `python3 "$HOME/.gemini/config/skills/handoff/scripts/index.py" ...`.)
+
+**In Button / Auto-Relay Mode (or when the user asked to transition automatically):** in the **same parallel turn** alongside `index.mjs`, call the MCP tool `cockpit_register_handoff` with:
 - `handoffPath`: `{absolute handoff path}`
 - `projectRoot`: `{ROOT}`
 - `title`: `{one-line summary}`

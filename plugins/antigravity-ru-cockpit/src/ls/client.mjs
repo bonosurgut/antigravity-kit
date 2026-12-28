@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { resolveHomeDir } from '../state/atomic-json.mjs';
 
 const LS_SERVICE_PREFIX = '/exa.language_server_pb.LanguageServerService/';
 
@@ -14,8 +14,13 @@ export function parseCsrfFromCommandLine(commandLine) {
 /**
  * 1) Быстрый поиск живого LanguageServerService по файлам ~/.gemini/antigravity/daemon/hub_*.json (~2 мс).
  */
-export async function discoverFromDaemonFiles({ daemonDir, fetchFn = globalThis.fetch, pingTimeoutMs = 800 } = {}) {
-  const dir = daemonDir || path.join(os.homedir(), '.gemini', 'antigravity', 'daemon');
+export async function discoverFromDaemonFiles({
+  daemonDir,
+  fetchFn = globalThis.fetch,
+  pingTimeoutMs = 800,
+  env = process.env,
+} = {}) {
+  const dir = daemonDir || path.join(resolveHomeDir(env), '.gemini', 'antigravity', 'daemon');
   let entries;
   try {
     if (!fs.existsSync(dir)) return null;
@@ -69,15 +74,111 @@ export async function discoverFromDaemonFiles({ daemonDir, fetchFn = globalThis.
 }
 
 /**
- * 2) Резервный поиск процесса language_server на macOS / Linux через ps + lsof.
+ * 2a) Резервный поиск процесса language_server на Windows через PowerShell:
+ * Get-CimInstance Win32_Process (извлечение --csrf_token) + Get-NetTCPConnection -State Listen (порты).
+ */
+export async function discoverWindowsLanguageServer({
+  execFn = execFileSync,
+  fetchFn = globalThis.fetch,
+  pingTimeoutMs = 800,
+  env = process.env,
+  platform = process.platform,
+} = {}) {
+  if (platform !== 'win32') return null;
+
+  let procOut = '';
+  try {
+    const psProcCmd =
+      "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Where-Object { $_.Name -like '*language_server*' -or $_.CommandLine -like '*language_server*' } | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress";
+    procOut = execFn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', psProcCmd],
+      { encoding: 'utf8', timeout: 4000, windowsHide: true },
+    );
+  } catch {
+    return null;
+  }
+
+  const trimmedOut = String(procOut || '').trim();
+  if (!trimmedOut) return null;
+
+  let parsedProcs;
+  try {
+    parsedProcs = JSON.parse(trimmedOut);
+  } catch {
+    return null;
+  }
+  const procs = Array.isArray(parsedProcs) ? parsedProcs : parsedProcs ? [parsedProcs] : [];
+  const fallbackEnvToken = String(env?.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+
+  for (const proc of procs) {
+    const pid = Number(proc?.ProcessId || proc?.pid || 0);
+    const cmd = String(proc?.CommandLine || proc?.commandLine || '');
+    const csrfToken = parseCsrfFromCommandLine(cmd) || fallbackEnvToken;
+    if (!Number.isInteger(pid) || pid <= 0 || !csrfToken) continue;
+
+    let portsOut = '';
+    try {
+      const psPortCmd =
+        `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-NetTCPConnection -State Listen -OwningProcess ${pid} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty LocalPort | ConvertTo-Json -Compress`;
+      portsOut = execFn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', psPortCmd],
+        { encoding: 'utf8', timeout: 4000, windowsHide: true },
+      );
+    } catch {
+      continue;
+    }
+
+    const ports = new Set();
+    const rawPorts = String(portsOut || '').trim();
+    if (rawPorts) {
+      try {
+        const parsedPorts = JSON.parse(rawPorts);
+        const portList = Array.isArray(parsedPorts) ? parsedPorts : [parsedPorts];
+        for (const p of portList) {
+          const port = Number(p);
+          if (Number.isInteger(port) && port > 0 && port <= 65535) ports.add(port);
+        }
+      } catch {
+        for (const line of rawPorts.split(/\r?\n/)) {
+          const port = Number(line.trim());
+          if (Number.isInteger(port) && port > 0 && port <= 65535) ports.add(port);
+        }
+      }
+    }
+
+    for (const port of ports) {
+      const address = `127.0.0.1:${port}`;
+      try {
+        const res = await fetchFn(`http://${address}/healthz`, {
+          method: 'GET',
+          headers: { 'x-codeium-csrf-token': csrfToken },
+          signal: AbortSignal.timeout(pingTimeoutMs),
+        });
+        if (res && res.ok) {
+          return { address, csrfToken, pid, source: 'win32_powershell' };
+        }
+      } catch {
+        // пробуем следующий порт
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 2b) Резервный поиск процесса language_server на macOS / Linux через ps + lsof.
  */
 export async function discoverPosixLanguageServer({
   execFn = execFileSync,
   fetchFn = globalThis.fetch,
   pingTimeoutMs = 800,
   env = process.env,
+  platform = process.platform,
 } = {}) {
-  if (process.platform === 'win32') return null;
+  if (platform === 'win32') return null;
 
   let psOut = '';
   try {
@@ -145,7 +246,11 @@ export async function discoverPosixLanguageServer({
 export async function discoverLanguageServer(options = {}) {
   const fromDaemon = await discoverFromDaemonFiles(options);
   if (fromDaemon) return fromDaemon;
-  return discoverPosixLanguageServer(options);
+  const platform = options.platform || process.platform;
+  if (platform === 'win32') {
+    return discoverWindowsLanguageServer({ ...options, platform });
+  }
+  return discoverPosixLanguageServer({ ...options, platform });
 }
 
 export class LanguageServerClient {

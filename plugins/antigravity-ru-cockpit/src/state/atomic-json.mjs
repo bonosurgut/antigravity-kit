@@ -2,9 +2,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export function resolveHomeDir(env = process.env) {
-  return String(env.HOME || os.homedir()).trim() || os.homedir();
+  return String(env.USERPROFILE || env.HOME || os.homedir()).trim() || os.homedir();
 }
 
 export function resolveAppDataDir(env = process.env) {
@@ -57,7 +58,7 @@ export function readJsonSafe(filePath, fallbackValue) {
   }
 }
 
-export function writeJsonAtomic(filePath, value) {
+export function writeJsonAtomic(filePath, value, { renameSync = fs.renameSync, maxRetries = 5 } = {}) {
   const dir = path.dirname(filePath);
   ensureDirSync(dir);
   const tmpPath = path.join(
@@ -66,16 +67,27 @@ export function writeJsonAtomic(filePath, value) {
   );
   const content = `${JSON.stringify(value, null, 2)}\n`;
   fs.writeFileSync(tmpPath, content, 'utf8');
-  try {
-    fs.renameSync(tmpPath, filePath);
-  } catch (err) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // ignore cleanup error
+      renameSync(tmpPath, filePath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const retryable = err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES';
+      if (retryable && attempt < maxRetries) {
+        sleepSync(15 * (attempt + 1));
+        continue;
+      }
+      break;
     }
-    throw err;
   }
+  try {
+    fs.unlinkSync(tmpPath);
+  } catch {
+    // ignore cleanup error
+  }
+  throw lastErr;
 }
 
 function sleepSync(ms) {
@@ -131,4 +143,35 @@ export function withFileLock(lockPath, fn, { timeoutMs = 2500, staleMs = 15_000 
       }
     }
   }
+}
+
+/**
+ * Надёжная проверка прямого запуска ES-модуля на Windows и POSIX:
+ * нормализует пути через fs.realpathSync.native, поэтому работает с кириллицей,
+ * пробелами, разным регистром диска, симлинками и короткими путями Windows 8.3.
+ */
+export function isMainScript(importMetaUrl, argv1 = process.argv[1], platform = process.platform) {
+  if (!argv1) return false;
+  let resolvedArgv = path.resolve(argv1);
+  let resolvedMeta = '';
+  try {
+    resolvedMeta = fileURLToPath(importMetaUrl);
+  } catch {
+    return false;
+  }
+  const realFn = fs.realpathSync.native || fs.realpathSync;
+  try {
+    resolvedArgv = realFn(resolvedArgv);
+  } catch {
+    // fallback to path.resolve
+  }
+  try {
+    resolvedMeta = realFn(resolvedMeta);
+  } catch {
+    // fallback to fileURLToPath
+  }
+  if (platform === 'win32') {
+    return resolvedArgv.toLowerCase() === resolvedMeta.toLowerCase();
+  }
+  return resolvedArgv === resolvedMeta;
 }

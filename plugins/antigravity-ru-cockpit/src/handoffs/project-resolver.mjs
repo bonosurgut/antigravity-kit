@@ -12,15 +12,29 @@ const PSEUDO_PROJECT_IDS = new Set([
   'none',
 ]);
 
-export function fileUriToLocalPath(rawUri) {
+export function fileUriToLocalPath(rawUri, { platform = process.platform } = {}) {
   if (!rawUri || typeof rawUri !== 'string') return '';
   const trimmed = rawUri.trim();
   if (!trimmed) return '';
   if (!trimmed.toLowerCase().startsWith('file://')) return trimmed;
+
+  const normalizeWinDrive = (p) => {
+    const stripped = p.replace(/^\/([A-Za-z]:[\\/])/, '$1');
+    return platform === 'win32' ? path.win32.normalize(stripped.replace(/\//g, '\\')) : stripped;
+  };
+
   try {
-    return fileURLToPath(trimmed);
+    const decodedUri = trimmed.replace(/^file:\/\/\/([A-Za-z])%3A/i, 'file:///$1:');
+    const local = fileURLToPath(decodedUri);
+    return normalizeWinDrive(local);
   } catch {
-    return decodeURIComponent(trimmed.replace(/^file:\/\//i, ''));
+    let fallback = trimmed.replace(/^file:\/\/(?:localhost)?/i, '');
+    try {
+      fallback = decodeURIComponent(fallback);
+    } catch {
+      // keep raw fallback
+    }
+    return normalizeWinDrive(fallback);
   }
 }
 
@@ -108,18 +122,22 @@ function findProjectByLocalPaths(localPaths, projects) {
   }
 
   // 2. Вложенная папка (если handoff лежит в подпапке проекта)
+  const isCaseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
+  const toSlashPath = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '');
   for (const cand of normalizedCandidates) {
+    const candSlash = toSlashPath(cand);
     let best = null;
     for (const proj of projects) {
       if (proj.isSidecar || PSEUDO_PROJECT_IDS.has(proj.id.toLowerCase())) continue;
       for (const fp of proj.folderPaths) {
         if (!fp) continue;
-        const prefix = `${fp}/`;
+        const fpSlash = toSlashPath(fp);
+        const prefix = `${fpSlash}/`;
         const matches =
-          cand.startsWith(prefix) ||
-          (process.platform === 'darwin' && cand.toLowerCase().startsWith(prefix.toLowerCase()));
-        if (matches && (!best || fp.length > best.len)) {
-          best = { id: proj.id, len: fp.length };
+          candSlash.startsWith(prefix) ||
+          (isCaseInsensitive && candSlash.toLowerCase().startsWith(prefix.toLowerCase()));
+        if (matches && (!best || fpSlash.length > best.len)) {
+          best = { id: proj.id, len: fpSlash.length };
         }
       }
     }

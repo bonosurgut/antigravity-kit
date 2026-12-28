@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OS_NAME="$(uname -s)"
 
 if [[ "$OS_NAME" != "Darwin" ]]; then
-  echo "Ошибка: комплект antigravity-macos-kit предназначен для macOS (обнаружено: $OS_NAME)." >&2
+  echo "Ошибка: install.sh предназначен для macOS (обнаружено: $OS_NAME). Для Windows используйте install.ps1." >&2
   exit 1
 fi
 
@@ -41,11 +41,11 @@ for arg in "$@"; do
       cat <<'HELP'
 Использование: ./install.sh [--no-rule] [--no-tests]
 
-Устанавливает на macOS:
+Устанавливает на macOS комплект antigravity-kit:
   1. Плагин antigravity-ru-cockpit (Session Cockpit: контекст 512k, квоты, авто-хэндофф)
   2. Плагин finder-reveal (интерактивная карточка файла с кнопкой «Показать в Finder» в чате)
   3. Скилл handoff (нужен кнопке Handoff Now в Session Cockpit)
-  4. Блок правила для кнопки Finder в ~/.gemini/GEMINI.md (идемпотентно, с бэкапом)
+  4. Блок правила для кнопки Finder и Session Cockpit в ~/.gemini/GEMINI.md (идемпотентно, с бэкапом)
 
 Флаги:
   --no-rule    Не изменять ~/.gemini/GEMINI.md
@@ -76,7 +76,11 @@ echo "==> 3/5 Копирую скилл handoff..."
 rsync -a --delete --exclude='.DS_Store' --exclude='__pycache__' \
   "${SCRIPT_DIR}/skills/handoff/" \
   "${SKILLS_DIR}/handoff/"
-chmod +x "${SKILLS_DIR}/handoff/scripts/gather.sh" 2>/dev/null || true
+chmod +x \
+  "${SKILLS_DIR}/handoff/scripts/gather.sh" \
+  "${SKILLS_DIR}/handoff/scripts/gather.mjs" \
+  "${SKILLS_DIR}/handoff/scripts/index.mjs" \
+  "${SKILLS_DIR}/handoff/scripts/index.py" 2>/dev/null || true
 
 echo "==> 4/5 Устанавливаю зависимости и собираю UI для finder-reveal..."
 (
@@ -100,32 +104,7 @@ if (( SKIP_RULE == 0 )); then
   if [[ -f "$GEMINI_MD" ]]; then
     cp "$GEMINI_MD" "${GEMINI_MD}.bak-antigravity-kit"
   fi
-  node - "$GEMINI_MD" "$RULE_FILE" <<'NODE'
-import fs from 'node:fs';
-
-const [geminiPath, rulePath] = process.argv.slice(2);
-const START = '<!-- antigravity-macos-kit:finder-reveal:start -->';
-const END = '<!-- antigravity-macos-kit:finder-reveal:end -->';
-const block = fs.readFileSync(rulePath, 'utf8').trim();
-const existing = fs.existsSync(geminiPath) ? fs.readFileSync(geminiPath, 'utf8') : '';
-
-let updated;
-const sIdx = existing.indexOf(START);
-const eIdx = existing.indexOf(END);
-if (sIdx !== -1 && eIdx !== -1 && eIdx > sIdx) {
-  updated = `${existing.slice(0, sIdx)}${block}${existing.slice(eIdx + END.length)}`;
-} else if (existing.includes('show_file_card') && existing.includes('finder-reveal_ui')) {
-  console.log('Правило для show_file_card уже присутствует в GEMINI.md — оставлено без изменений.');
-  process.exit(0);
-} else if (existing.trim().length > 0) {
-  updated = `${existing.replace(/\s*$/, '')}\n\n---\n\n${block}\n`;
-} else {
-  updated = `${block}\n`;
-}
-
-fs.writeFileSync(geminiPath, updated, 'utf8');
-console.log(`Обновлён ${geminiPath}`);
-NODE
+  node "${SCRIPT_DIR}/scripts/sync-gemini-rule.mjs" install "$GEMINI_MD" "$RULE_FILE"
 else
   echo "==> 5/5 Пропущено обновление GEMINI.md (--no-rule)."
 fi
@@ -140,7 +119,7 @@ fi
 
 cat <<'DONE'
 
-Готово! Комплект antigravity-macos-kit установлен.
+Готово! Комплект antigravity-kit установлен на macOS.
 
 Что дальше:
   1. Перезапустите Antigravity (или откройте новый чат), чтобы подхватились плагины и MCP-инструменты.

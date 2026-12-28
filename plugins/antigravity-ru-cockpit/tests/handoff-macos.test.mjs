@@ -13,14 +13,28 @@ import { handleSessionStart } from '../hooks/session-start.mjs';
 import { handleJsonRpcMessage } from '../src/mcp-server.mjs';
 import {
   extractNewConversationId,
+  fileUriToLocalPath,
   resolveTargetProjectId,
 } from '../src/handoffs/project-resolver.mjs';
 import {
+  discoverWindowsLanguageServer,
+} from '../src/ls/client.mjs';
+import {
+  isMainScript,
+  resolveHomeDir,
+  writeJsonAtomic,
+} from '../src/state/atomic-json.mjs';
+import {
+  copyTextToClipboard,
+} from '../src/state/clipboard.mjs';
+import {
   buildHandoffRestorePrompt,
+  detectWrittenHandoffInTranscript,
   listProjectHandoffs,
   parseHandoffHeader,
   registerPendingHandoffChecked,
 } from '../src/handoffs/relay.mjs';
+import { TranscriptReader } from '../src/telemetry/reader.mjs';
 import {
   claimPendingHandoffForLaunch,
   getActivePendingHandoff,
@@ -29,6 +43,7 @@ import {
   loadPendingHandoffs,
   markPendingHandoffLaunchingByUi,
   releasePendingHandoffLaunch,
+  sameProjectRoot,
   updateSessionState,
 } from '../src/state/sessions.mjs';
 
@@ -574,7 +589,7 @@ describe('Session Cockpit macOS Auto-Handoff', () => {
     }
   });
 
-  it('all JSON manifests are valid and no Windows-only commands remain', () => {
+  it('all JSON manifests are valid and source files pass syntax check', () => {
     const jsonFiles = ['plugin.json', 'hooks.json', 'mcp_config.json', 'sidecars/cockpit/sidecar.json'];
     for (const rel of jsonFiles) {
       const full = path.join(PLUGIN_ROOT, rel);
@@ -603,6 +618,7 @@ describe('Session Cockpit macOS Auto-Handoff', () => {
       'src/state/settings.mjs',
       'src/state/sessions.mjs',
       'src/state/clipboard.mjs',
+      'src/ls/client.mjs',
       'src/handoffs/relay.mjs',
       'src/handoffs/project-resolver.mjs',
       'src/mcp-server.mjs',
@@ -615,8 +631,7 @@ describe('Session Cockpit macOS Auto-Handoff', () => {
     ];
     for (const rel of checkFiles) {
       const text = fs.readFileSync(path.join(PLUGIN_ROOT, rel), 'utf8');
-      assert.equal(/powershell\.exe/i.test(text), false, `Found powershell.exe in ${rel}`);
-      assert.equal(/[A-Za-z]:\\Users\\/i.test(text), false, `Found Windows path in ${rel}`);
+      assert.equal(/[A-Za-z]:\\Users\\/i.test(text), false, `Found hardcoded Windows user path in ${rel}`);
       if (rel.startsWith('hooks/')) {
         assert.equal(
           /\buser_markdown\s*:/.test(text),
@@ -627,6 +642,199 @@ describe('Session Cockpit macOS Auto-Handoff', () => {
       if (rel.endsWith('.mjs')) {
         execFileSync(process.execPath, ['--check', path.join(PLUGIN_ROOT, rel)], { encoding: 'utf8' });
       }
+    }
+  });
+
+  it('Windows port: atomic-json USERPROFILE/retry, UTF-8 clipboard, PowerShell LS discovery, and case-insensitive Windows paths', async () => {
+    const tmp = makeTempDir('cockpit-win-');
+    try {
+      // 1. resolveHomeDir respects USERPROFILE before HOME
+      assert.equal(
+        resolveHomeDir({ USERPROFILE: 'C:\\Users\\Alice', HOME: '/home/alice' }),
+        'C:\\Users\\Alice',
+      );
+      assert.equal(resolveHomeDir({ HOME: '/home/bob' }), '/home/bob');
+
+      // 2. writeJsonAtomic retries on transient Windows EPERM/EBUSY
+      const targetJson = path.join(tmp, 'state.json');
+      let renameCalls = 0;
+      writeJsonAtomic(
+        targetJson,
+        { ok: true, count: 42 },
+        {
+          renameSync: (src, dst) => {
+            renameCalls += 1;
+            if (renameCalls <= 2) {
+              const e = new Error('transient lock');
+              e.code = renameCalls === 1 ? 'EPERM' : 'EBUSY';
+              throw e;
+            }
+            fs.renameSync(src, dst);
+          },
+        },
+      );
+      assert.equal(renameCalls, 3);
+      assert.deepEqual(JSON.parse(fs.readFileSync(targetJson, 'utf8')), { ok: true, count: 42 });
+
+      // 3. copyTextToClipboard on win32 sends UTF-8 Base64 to PowerShell Set-Clipboard without mangling Cyrillic
+      const cyrillicText = 'Привет, Windows! Кириллица и пути: C:\\Users\\Test\\файл.md';
+      let capturedClip = null;
+      const clipRes = copyTextToClipboard(cyrillicText, {
+        platform: 'win32',
+        execFn: (cmd, args, opts) => {
+          capturedClip = { cmd, args, opts };
+          return '';
+        },
+      });
+      assert.equal(clipRes.ok, true);
+      assert.equal(capturedClip.cmd, 'powershell.exe');
+      assert.ok(capturedClip.args.some((a) => /Set-Clipboard/i.test(a)));
+      const decoded = Buffer.from(capturedClip.opts.input, 'base64').toString('utf8');
+      assert.equal(decoded, cyrillicText);
+
+      // 4. fileUriToLocalPath converts file:///C:/... and percent-encoded drive colon
+      assert.equal(
+        fileUriToLocalPath('file:///C:/Users/Demo/My%20App', { platform: 'win32' }),
+        'C:\\Users\\Demo\\My App',
+      );
+      assert.equal(
+        fileUriToLocalPath('file:///c%3A/Users/Demo/Proj', { platform: 'win32' }),
+        'c:\\Users\\Demo\\Proj',
+      );
+
+      // 5. Case-insensitive Windows project path matching (exact & nested folder)
+      const projDir = path.join(tmp, 'MyWinProject');
+      const subHandoff = path.join(projDir, 'plans', 'handoffs', 'HANDOFF_win_test_2026-12-21.md');
+      fs.mkdirSync(path.dirname(subHandoff), { recursive: true });
+      fs.writeFileSync(subHandoff, makeSampleHandoffContent('Windows path test'), 'utf8');
+
+      assert.equal(
+        sameProjectRoot(projDir.toLowerCase(), projDir.toUpperCase(), { platform: 'win32' }),
+        true,
+      );
+
+      const projectsDir = path.join(tmp, 'projects');
+      fs.mkdirSync(projectsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(projectsDir, 'win-proj.json'),
+        JSON.stringify({
+          id: 'win-proj',
+          name: 'MyWinProject',
+          projectResources: {
+            resources: [{ folderUri: pathToFileURL(projDir).href }],
+          },
+        }),
+      );
+      const resolvedId = await resolveTargetProjectId({
+        workspacePath: path.join(projDir, 'subdir').toLowerCase(),
+        projectsDir,
+      });
+      assert.equal(resolvedId, 'win-proj');
+
+      // 6. discoverWindowsLanguageServer parses Get-CimInstance + Get-NetTCPConnection
+      const discovered = await discoverWindowsLanguageServer({
+        platform: 'win32',
+        execFn: (cmd, args) => {
+          assert.equal(cmd, 'powershell.exe');
+          const script = args.join(' ');
+          if (script.includes('Win32_Process')) {
+            return JSON.stringify({
+              ProcessId: 4321,
+              CommandLine: 'language_server_windows_x64.exe --csrf_token=win-secret-token-123',
+            });
+          }
+          if (script.includes('Get-NetTCPConnection')) {
+            return JSON.stringify([51234, 51235]);
+          }
+          return '';
+        },
+        fetchFn: async (url, opts) => {
+          if (url === 'http://127.0.0.1:51235/healthz' && opts.headers['x-codeium-csrf-token'] === 'win-secret-token-123') {
+            return { ok: true, status: 200 };
+          }
+          throw new Error('refused');
+        },
+      });
+      assert.deepEqual(discovered, {
+        address: '127.0.0.1:51235',
+        csrfToken: 'win-secret-token-123',
+        pid: 4321,
+        source: 'win32_powershell',
+      });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Windows Cyrillic & spaces: UTF-8 PowerShell encoding, handoff & scratch detection, and isMainScript', async () => {
+    const tmp = makeTempDir('cockpit-cyr-');
+    try {
+      const cyrHome = path.join(tmp, 'Иван Петров');
+      const handoffDir = path.join(cyrHome, 'Мой Проект', 'plans', 'handoffs');
+      fs.mkdirSync(handoffDir, { recursive: true });
+      const handoffFile = path.join(handoffDir, 'HANDOFF_cyr_2026-12-22.md');
+      fs.writeFileSync(
+        handoffFile,
+        `# Handoff Cyrillic Test\n**Date:** 2026-12-22 17:00\n**Chain:** \`cyr\` seq \`1\`\n\n${'Detail line.\n'.repeat(20)}`,
+        'utf8',
+      );
+
+      // 1) detectWrittenHandoffInTranscript handles Windows paths with Cyrillic + spaces
+      const transcriptPath = path.join(tmp, 'transcript.jsonl');
+      fs.writeFileSync(
+        transcriptPath,
+        `${JSON.stringify({ type: 'tool_call', name: 'write_file', args: { Path: handoffFile } })}\n`,
+        'utf8',
+      );
+      const detected = detectWrittenHandoffInTranscript(transcriptPath, 0);
+      assert.equal(detected, handoffFile);
+
+      // 2) discoverWindowsLanguageServer forces UTF-8 OutputEncoding in PowerShell commands
+      const psCommands = [];
+      const foundLs = await discoverWindowsLanguageServer({
+        platform: 'win32',
+        execFn: (cmd, args) => {
+          psCommands.push(args.join(' '));
+          if (args.join(' ').includes('Win32_Process')) {
+            return JSON.stringify({
+              ProcessId: 9999,
+              CommandLine: `language_server.exe --app_data_dir "${cyrHome}\\.gemini" --csrf_token=tok-cyr-1`,
+            });
+          }
+          return JSON.stringify([54321]);
+        },
+        fetchFn: async () => ({ ok: true, status: 200 }),
+      });
+      assert.equal(foundLs?.csrfToken, 'tok-cyr-1');
+      assert.ok(psCommands.length >= 2);
+      assert.ok(psCommands.every((s) => s.includes('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8')));
+
+      // 3) TranscriptReader detects scratch project from quoted run_command with Cyrillic + spaces
+      const brainDir = path.join(cyrHome, '.gemini', 'antigravity', 'brain');
+      const scratchProj = path.join(cyrHome, '.gemini', 'antigravity', 'scratch', 'demo-app');
+      fs.mkdirSync(path.join(brainDir, 'conv-cyr', '.system_generated', 'logs'), { recursive: true });
+      fs.mkdirSync(scratchProj, { recursive: true });
+      fs.writeFileSync(
+        path.join(brainDir, 'conv-cyr', '.system_generated', 'logs', 'transcript.jsonl'),
+        `${JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [{ name: 'run_command', args: { CommandLine: `cd "${scratchProj}"; dir` } }],
+        })}\n`,
+        'utf8',
+      );
+      const reader = new TranscriptReader({
+        scratchRoot: path.join(cyrHome, '.gemini', 'antigravity', 'scratch'),
+      });
+      const entry = reader.readIncremental(brainDir, 'conv-cyr');
+      assert.equal(entry.suggestedProjectPath.toLowerCase(), scratchProj.toLowerCase());
+
+      // 4) isMainScript handles Cyrillic + spaces path cleanly
+      const scriptFile = path.join(cyrHome, 'test-entry.mjs');
+      fs.writeFileSync(scriptFile, '// test\n', 'utf8');
+      assert.equal(isMainScript(pathToFileURL(scriptFile).href, scriptFile, 'win32'), true);
+      assert.equal(isMainScript(pathToFileURL(scriptFile).href, scriptFile.toUpperCase(), 'win32'), true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

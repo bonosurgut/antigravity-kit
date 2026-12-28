@@ -207,9 +207,15 @@ function detectScratchProjectFromToolCall(name, args, scratchRoot) {
   }
   if (name === 'run_command' && typeof args.CommandLine === 'string') {
     const cmd = args.CommandLine;
-    const match = cmd.match(/[A-Za-z]:[\\/][^"'\s;]*?\.gemini[\\/]antigravity[\\/]scratch[\\/][^\\/"'\s;]+/i);
-    if (match && match[0]) {
-      const found = extractSuggestedProjectPathFromPath(`${match[0]}/file`, scratchRoot);
+    const quotedMatch = cmd.match(
+      /["']((?:[A-Za-z]:[\\/]|\/)[^"'\r\n;]*?\.gemini[\\/]antigravity[\\/]scratch[\\/][^\\/"'\r\n;]+)["']/i,
+    );
+    const plainMatch = cmd.match(
+      /(?:[A-Za-z]:[\\/]|\/)[^"'\s;]*?\.gemini[\\/]antigravity[\\/]scratch[\\/][^\\/"'\s;]+/i,
+    );
+    const rawMatch = (quotedMatch && quotedMatch[1]) || (plainMatch && plainMatch[0]) || '';
+    if (rawMatch) {
+      const found = extractSuggestedProjectPathFromPath(`${rawMatch}/file`, scratchRoot);
       if (found) return found;
     }
   }

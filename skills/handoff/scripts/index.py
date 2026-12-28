@@ -19,6 +19,12 @@ def clip(s, n):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     if len(sys.argv) != 8:
         sys.exit(__doc__)
     path, tag, seq, date, status, topic, nxt = sys.argv[1:]
